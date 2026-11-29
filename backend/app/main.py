@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 from collections import OrderedDict
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
@@ -84,8 +85,11 @@ def create_app(agent: ComponentAgent | None = None) -> FastAPI:
     def stream(events: AsyncIterator[Event]) -> StreamingResponse:
         async def body():
             try:
-                async for event in events:
-                    yield encode_sse(event)
+                # aclosing: when the client disconnects, the agent's stream is
+                # closed (and rolled back) right away, not whenever it's collected.
+                async with aclosing(events) as stream_events:
+                    async for event in stream_events:
+                        yield encode_sse(event)
             except (SessionBusy, KeyError) as e:
                 # Lost a race with a concurrent request on this session.
                 yield encode_sse({"type": "error", "message": str(e)})

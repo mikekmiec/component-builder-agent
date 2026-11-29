@@ -26,6 +26,7 @@ import json
 import time
 import uuid
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -102,8 +103,13 @@ class ComponentAgent:
         async with session.lock:
             trace = TurnTrace(session_id=session.id, kind="message")
             session.messages.append({"role": "user", "content": text})
-            async for event in self._guarded(session, trace, checkpoint=len(session.messages) - 1):
-                yield event
+            # aclosing: closing this stream (a disconnect) closes the inner
+            # generators now, so rollback finishes before the lock is released.
+            async with aclosing(
+                self._guarded(session, trace, checkpoint=len(session.messages) - 1)
+            ) as events:
+                async for event in events:
+                    yield event
 
     async def resolve(
         self, session: Session, tool_use_id: str, approved: bool
@@ -135,8 +141,11 @@ class ComponentAgent:
                 trace.finish("awaiting_confirmation")
                 yield self._turn_end(session, trace)
                 return
-            async for event in self._guarded(session, trace, checkpoint=len(session.messages)):
-                yield event
+            async with aclosing(
+                self._guarded(session, trace, checkpoint=len(session.messages))
+            ) as events:
+                async for event in events:
+                    yield event
 
     # --- the loop -------------------------------------------------------------------
 
@@ -144,14 +153,20 @@ class ComponentAgent:
         """Run the loop; on any failure, roll back to the last checkpoint."""
         state = {"checkpoint": checkpoint}
         try:
-            async for event in self._loop(session, trace, state):
-                yield event
+            async with aclosing(self._loop(session, trace, state)) as events:
+                async for event in events:
+                    yield event
         except BaseException as e:
             # API error, cancelled request, or client disconnect. Drop the
             # incomplete step so the history stays valid for the next call.
+            # A committed step is behind the checkpoint and survives, and so
+            # does a pending export: it's only set once its step is committed
+            # (the other tools in that step have already run).
             del session.messages[state["checkpoint"] :]
-            session.pending = None
-            trace.finish("error")
+            if trace.status == "running":
+                # A disconnect while the final turn_end was being delivered
+                # doesn't turn a finished turn into an error.
+                trace.finish("error")
             self._record(session, trace)
             if isinstance(e, Exception):
                 yield {"type": "error", "message": "The builder hit an error. Please retry."}
@@ -166,13 +181,17 @@ class ComponentAgent:
             for attempt in range(MAX_JSON_RETRIES + 1):
                 t0 = time.perf_counter()
                 try:
-                    async for ev in self.model.stream_step(
-                        system=system, tools=self.tools, messages=session.messages
-                    ):
-                        if isinstance(ev, TextDelta):
-                            yield {"type": "text_delta", "text": ev.text}
-                        elif isinstance(ev, StepDone):
-                            done = ev
+                    # Closed with the loop, so a disconnect ends the API stream too.
+                    async with aclosing(
+                        self.model.stream_step(
+                            system=system, tools=self.tools, messages=session.messages
+                        )
+                    ) as step_events:
+                        async for ev in step_events:
+                            if isinstance(ev, TextDelta):
+                                yield {"type": "text_delta", "text": ev.text}
+                            elif isinstance(ev, StepDone):
+                                done = ev
                     break
                 except InvalidToolJSON:
                     # No tool_use id to answer, so re-issue the step. Tell the
@@ -216,6 +235,7 @@ class ComponentAgent:
                             ],
                         }
                     )
+                state["checkpoint"] = len(session.messages)  # the turn is final
                 status = "refused" if done.stop_reason == "refusal" else "complete"
                 if done.stop_reason == "refusal":
                     yield {
@@ -230,6 +250,7 @@ class ComponentAgent:
                 continue
 
             if done.stop_reason != "tool_use":
+                state["checkpoint"] = len(session.messages)  # the final answer is in
                 trace.finish("complete")
                 yield self._turn_end(session, trace)
                 return
@@ -253,10 +274,12 @@ class ComponentAgent:
                 events.extend(call_events)
 
             if pending.awaiting:
+                # Committed: the tool_use stays in the history, waiting on the
+                # user's decision, and the other tools' side effects are done.
                 session.pending = pending
             else:
                 self._append_results(session, pending)
-                state["checkpoint"] = len(session.messages)
+            state["checkpoint"] = len(session.messages)
             for event in events:
                 yield event
 
