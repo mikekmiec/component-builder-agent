@@ -12,6 +12,14 @@ custom properties and ::part where useful.
 - Reflect public state to attributes (observedAttributes and \
 attributeChangedCallback), and fire standard events (`change`, `input`, or \
 a clearly named CustomEvent with `bubbles` and `composed`).
+- Write TypeScript declarations at components/<tag>.d.ts, so TypeScript \
+users get typed access: `export declare class <ClassName> extends \
+HTMLElement` listing each public property and method with its type (a JSDoc \
+line saying which attribute it reflects), and the tag registered inside \
+`declare global { interface HTMLElementTagNameMap { "<tag>": <ClassName> } }`. \
+For a CustomEvent, also declare its detail type and add it to \
+`HTMLElementEventMap` in the same `declare global` block. Declarations only: \
+no implementation code. Keep it in sync when the component's API changes.
 - Write a demo at demos/<tag>.html with the element's markup and a few \
 variants. The demo is HTML for the body only; the component script is loaded \
 for you. The user sees it rendered live in a preview panel next to the chat.

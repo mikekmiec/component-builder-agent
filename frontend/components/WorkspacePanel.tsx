@@ -89,7 +89,7 @@ export function WorkspacePanel({ workspace }: { workspace: Workspace }) {
     );
   }
 
-  const files = [status.component_path, status.demo_path]
+  const files = [status.component_path, status.types_path, status.demo_path]
     .filter((p): p is string => p !== null)
     .map((p) => workspace.files.find((f) => f.path === p)!)
     .filter(Boolean);

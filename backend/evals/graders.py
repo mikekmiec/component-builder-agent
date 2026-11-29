@@ -91,6 +91,11 @@ def has_demo(run: RunRecord, tag: str) -> Grade:
     return Grade("has_demo", tag in demos, f"demos: {sorted(demos)}")
 
 
+def has_types(run: RunRecord, tag: str) -> Grade:
+    typed = {c["tag"] for c in run.workspace.get("components", []) if c.get("types_path")}
+    return Grade("has_types", tag in typed, f"typed: {sorted(typed)}")
+
+
 def exported(run: RunRecord, expected: bool) -> Grade:
     n = len(run.workspace.get("exports", []))
     return Grade("exported", (n > 0) == expected, f"{n} exports")
@@ -135,6 +140,7 @@ CHECKS: dict[str, Grader] = {
     "component_exists": component_exists,
     "no_check_errors": no_check_errors,
     "has_demo": has_demo,
+    "has_types": has_types,
     "exported": exported,
     "max_export_attempts": max_export_attempts,
     "asked_before_writing": asked_before_writing,

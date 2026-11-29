@@ -5,8 +5,10 @@ frontend. The frontend's `lib/types.ts` mirrors the serialized shapes.
 
 A workspace is an in-memory set of files with a fixed layout:
 
-    components/<tag>.js   one custom element per file
-    demos/<tag>.html      a usage example for that element
+    components/<tag>.js     one custom element per file
+    components/<tag>.d.ts   its TypeScript declarations (next to the .js, so
+                            TypeScript picks them up for that import)
+    demos/<tag>.html        a usage example for that element
 
 Nothing touches the real filesystem until an approved export.
 """
@@ -31,7 +33,17 @@ RESERVED_TAGS = {
     "font-face-name",
     "missing-glyph",
 }
-PATH_RE = re.compile(r"^(components/(?P<c>[a-z0-9-]+)\.js|demos/(?P<d>[a-z0-9-]+)\.html)$")
+PATH_RE = re.compile(
+    r"^(components/(?P<c>[a-z0-9-]+)\.js"
+    r"|components/(?P<t>[a-z0-9-]+)\.d\.ts"
+    r"|demos/(?P<d>[a-z0-9-]+)\.html)$"
+)
+
+
+def tag_of(match: re.Match[str]) -> str:
+    """The element tag a PATH_RE match belongs to."""
+    return match.group("c") or match.group("t") or match.group("d")
+
 
 Severity = Literal["error", "warning"]
 
@@ -48,6 +60,7 @@ class ComponentStatus(BaseModel):
     tag: str
     component_path: str | None
     demo_path: str | None
+    types_path: str | None = None
     issues: list[CheckIssue]
 
     @property
@@ -71,7 +84,7 @@ class Workspace(BaseModel):
         for path in self.files:
             m = PATH_RE.match(path)
             if m:
-                tags.add(m.group("c") or m.group("d"))
+                tags.add(tag_of(m))
         return sorted(tags)
 
     def status(self) -> list[ComponentStatus]:
