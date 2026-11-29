@@ -4,7 +4,7 @@ import pytest
 
 from app.agent.loop import ComponentAgent
 from evals.graders import CHECKS, RunRecord, grade
-from evals.run import load_scenarios, run_scenario
+from evals.run import MAX_CONFIRMATIONS_PER_TURN, load_scenarios, run_and_grade, run_scenario
 from tests.conftest import GOOD_COMPONENT, GOOD_DEMO, FakeModel, Step, text, tool_use, write
 
 
@@ -89,3 +89,35 @@ async def test_runner_applies_the_confirmation_policy(tmp_path):
     failed = [g for g in grade(run, scenario["checks"]) if not g.passed]
     assert failed == []
     assert (tmp_path / "kit" / "package.json").exists()
+
+
+async def test_confirmation_limit_declines_instead_of_leaving_the_session_stuck(tmp_path):
+    asks = MAX_CONFIRMATIONS_PER_TURN + 1
+    exports = [
+        Step(tool_use(f"x{i}", "export_package", {"package_name": f"kit{i}"})) for i in range(asks)
+    ]
+    model = FakeModel(exports + [Step(text("Stopping here.")), Step(text("Second turn works."))])
+    scenario = {"id": "s", "turns": ["export", "and now?"], "on_confirm": "approve", "checks": {}}
+    run = await run_scenario(ComponentAgent(model), scenario, export_root=tmp_path)
+    assert run.replies[1] == "Second turn works."
+    exports = [c for c in run.tool_calls if c["name"] == "export_package"]
+    assert [c["approved"] for c in exports] == [True] * MAX_CONFIRMATIONS_PER_TURN + [False]
+
+
+async def test_a_crashing_scenario_fails_alone():
+    class Broken:
+        def send(self, session, text):
+            raise RuntimeError("boom")
+
+    scenario = {"id": "s", "turns": ["hi"], "on_confirm": "decline", "checks": {}}
+    result = await run_and_grade(Broken(), scenario, attempt=0)
+    assert result["passed"] is False
+    assert result["grades"][0]["name"] == "run_completed"
+    assert "boom" in result["grades"][0]["detail"]
+
+
+async def test_no_matching_scenarios_exits_cleanly(capsys):
+    from evals.run import main
+
+    assert await main(["--scenario", "no_such_id"]) == 2
+    assert "no scenarios match" in capsys.readouterr().err
