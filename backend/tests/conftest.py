@@ -42,6 +42,79 @@ if (!customElements.get('counter-button')) {
 
 GOOD_DEMO = "<counter-button>Clicks</counter-button>\n"
 
+# A form-associated control: the shape the prompt asks for.
+FORM_TOGGLE = """\
+const template = document.createElement('template');
+template.innerHTML = `
+  <style>
+    button:focus-visible { outline: 2px solid currentColor; }
+  </style>
+  <button part="control" type="button" role="switch" aria-checked="false"><slot></slot></button>
+`;
+
+class FormToggle extends HTMLElement {
+  static formAssociated = true;
+  static observedAttributes = ['checked', 'disabled', 'required', 'value'];
+
+  constructor() {
+    super();
+    this._internals = this.attachInternals();
+    const root = this.attachShadow({ mode: 'open', delegatesFocus: true });
+    root.append(template.content.cloneNode(true));
+    this._button = this.shadowRoot.querySelector('button');
+    this._button.addEventListener('click', () => {
+      if (this._formDisabled || this.disabled) return;
+      this.checked = !this.checked;
+      this.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+    });
+    this._formDisabled = false;
+  }
+
+  connectedCallback() {
+    if (this._defaultChecked === undefined) this._defaultChecked = this.checked;
+    this._sync();
+  }
+
+  attributeChangedCallback() { this._sync(); }
+
+  get checked() { return this.hasAttribute('checked'); }
+  set checked(v) { this.toggleAttribute('checked', Boolean(v)); }
+  get disabled() { return this.hasAttribute('disabled'); }
+  set disabled(v) { this.toggleAttribute('disabled', Boolean(v)); }
+  get required() { return this.hasAttribute('required'); }
+  set required(v) { this.toggleAttribute('required', Boolean(v)); }
+  get value() { return this.getAttribute('value') ?? 'on'; }
+  set value(v) { this.setAttribute('value', String(v)); }
+  get name() { return this.getAttribute('name') ?? ''; }
+  set name(v) { this.setAttribute('name', String(v)); }
+  get form() { return this._internals.form; }
+  get validity() { return this._internals.validity; }
+  checkValidity() { return this._internals.checkValidity(); }
+  reportValidity() { return this._internals.reportValidity(); }
+
+  formResetCallback() { this.checked = this._defaultChecked ?? false; }
+  formDisabledCallback(disabled) { this._formDisabled = disabled; this._sync(); }
+  formStateRestoreCallback(state) { this.checked = state === this.value; }
+
+  _sync() {
+    if (!this._button) return;
+    this._button.setAttribute('aria-checked', String(this.checked));
+    this._button.disabled = this.disabled || this._formDisabled;
+    this._internals.setFormValue(this.checked ? this.value : null);
+    if (this.required && !this.checked) {
+      const message = 'Turn this on to continue.';
+      this._internals.setValidity({ valueMissing: true }, message, this._button);
+    } else {
+      this._internals.setValidity({});
+    }
+  }
+}
+
+if (!customElements.get('form-toggle')) {
+  customElements.define('form-toggle', FormToggle);
+}
+"""
+
 GOOD_TYPES = """\
 export declare class CounterButton extends HTMLElement {
   /** Number of clicks so far. Reflects the `count` attribute. */

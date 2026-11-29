@@ -5,7 +5,16 @@ import pytest
 from app.agent.loop import ComponentAgent
 from evals.graders import CHECKS, RunRecord, grade
 from evals.run import MAX_CONFIRMATIONS_PER_TURN, load_scenarios, run_and_grade, run_scenario
-from tests.conftest import GOOD_COMPONENT, GOOD_DEMO, FakeModel, Step, text, tool_use, write
+from tests.conftest import (
+    FORM_TOGGLE,
+    GOOD_COMPONENT,
+    GOOD_DEMO,
+    FakeModel,
+    Step,
+    text,
+    tool_use,
+    write,
+)
 
 
 def test_scenarios_use_known_checks():
@@ -121,3 +130,24 @@ async def test_no_matching_scenarios_exits_cleanly(capsys):
 
     assert await main(["--scenario", "no_such_id"]) == 2
     assert "no scenarios match" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "source,passed",
+    [
+        (FORM_TOGGLE, True),
+        (GOOD_COMPONENT, False),
+        (
+            FORM_TOGGLE.replace(
+                "this._internals.setFormValue(this.checked ? this.value : null);", ""
+            ),
+            False,
+        ),
+    ],
+)
+def test_form_associated_grader(source, passed):
+    files = [{"path": "components/form-toggle.js", "content": source}]
+    grades = grade(
+        _run(workspace={"files": files, "components": []}), {"form_associated": "form-toggle"}
+    )
+    assert _named(grades, "form_associated").passed is passed

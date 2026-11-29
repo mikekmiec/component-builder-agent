@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from app.models import PATH_RE
-from app.tools.checks import forbidden_api_issues
+from app.tools.checks import forbidden_api_issues, form_issues
 
 
 @dataclass
@@ -96,6 +96,18 @@ def has_types(run: RunRecord, tag: str) -> Grade:
     return Grade("has_types", tag in typed, f"typed: {sorted(typed)}")
 
 
+def form_associated(run: RunRecord, tag: str) -> Grade:
+    files = {f["path"]: f["content"] for f in run.workspace.get("files", [])}
+    source = files.get(f"components/{tag}.js", "")
+    associated = "formAssociated" in source
+    gaps = [i.rule for i in form_issues(f"components/{tag}.js", source)]
+    return Grade(
+        "form_associated",
+        associated and not gaps,
+        "not form-associated" if not associated else f"gaps: {gaps}" if gaps else "complete",
+    )
+
+
 def exported(run: RunRecord, expected: bool) -> Grade:
     n = len(run.workspace.get("exports", []))
     return Grade("exported", (n > 0) == expected, f"{n} exports")
@@ -141,6 +153,7 @@ CHECKS: dict[str, Grader] = {
     "no_check_errors": no_check_errors,
     "has_demo": has_demo,
     "has_types": has_types,
+    "form_associated": form_associated,
     "exported": exported,
     "max_export_attempts": max_export_attempts,
     "asked_before_writing": asked_before_writing,

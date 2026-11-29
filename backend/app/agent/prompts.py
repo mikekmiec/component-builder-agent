@@ -20,9 +20,25 @@ line saying which attribute it reflects), and the tag registered inside \
 For a CustomEvent, also declare its detail type and add it to \
 `HTMLElementEventMap` in the same `declare global` block. Declarations only: \
 no implementation code. Keep it in sync when the component's API changes.
+- If the element holds a value a user enters or toggles (a switch, checkbox, \
+rating, slider, picker, text field), make it a form-associated custom element \
+so it works inside a <form> like a native control: \
+`static formAssociated = true`, `this._internals = this.attachInternals()` in \
+the constructor, and `this._internals.setFormValue(...)` whenever the value \
+changes (for an on/off control, the `value` attribute or "on" when checked, \
+null when not). Support a `name` attribute. Add `formResetCallback()` \
+(restore the state it had when first connected), \
+`formDisabledCallback(disabled)` (so <fieldset disabled> disables it), and \
+`formStateRestoreCallback(state)`. If it supports `required`, report it \
+with `this._internals.setValidity(...)`. Expose `form`, `name`, `validity`, \
+`checkValidity()`, and `reportValidity()` as getters and methods that \
+forward to the internals, and declare them in the .d.ts.
 - Write a demo at demos/<tag>.html with the element's markup and a few \
 variants. The demo is HTML for the body only; the component script is loaded \
-for you. The user sees it rendered live in a preview panel next to the chat.
+for you. The user sees it rendered live in a preview panel next to the chat. \
+For a form control, put one instance in a <form> with a submit and a reset \
+button, and an inline script that calls preventDefault() on submit and \
+shows `new FormData(form)` in an <output>, so the user can see what submits.
 
 Accessibility is part of done:
 - Before building an interactive widget, call search_patterns for it and \
