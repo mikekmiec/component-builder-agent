@@ -128,6 +128,8 @@ write, before every export, and in the eval graders.
 | warning | `positive-tabindex` | tabindex above 0 |
 | warning | `input-label` | `<input>` with no label |
 | warning | `innerhtml-interpolation` | `${...}` interpolated into `innerHTML` |
+| warning | `form-associated` | looks like a form control (input-like role, reflected `checked`/`value`, or a native field) but isn't form-associated |
+| warning | `form-internals`, `form-value`, `form-callbacks` | `formAssociated` without `attachInternals()`, `setFormValue()`, or the reset/disabled callbacks |
 | warning | `shadow-dom`, `define-guard`, `missing-demo`, `missing-types`, `demo-usage` | structure, types, and demo hygiene |
 
 These are regex-level heuristics, matched over the whole file with comments
@@ -162,7 +164,7 @@ in [backend/evals/graders.py](backend/evals/graders.py):
 
 | Scenario | What it checks |
 |---|---|
-| `build_toggle_switch` | looks up the pattern before writing, builds component + types + demo with no check errors, doesn't export |
+| `build_toggle_switch` | looks up the pattern before writing, builds a form-associated component + types + demo with no check errors, doesn't export |
 | `asks_for_missing_info` | asks what the component is for before writing anything |
 | `export_after_approval` | exports exactly once after approval |
 | `respects_decline` | nothing written, no retry after a decline |

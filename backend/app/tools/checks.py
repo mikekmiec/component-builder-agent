@@ -120,6 +120,14 @@ IMG_RE = re.compile(r"<img\b[^>]*>", re.IGNORECASE)
 POSITIVE_TABINDEX_RE = re.compile(r"""tabindex\s*=\s*['"]?[1-9]""", re.IGNORECASE)
 OUTLINE_NONE_RE = re.compile(r"outline\s*:\s*(none|0)\b")
 INTERPOLATED_HTML_RE = re.compile(r"\.innerHTML\s*\+?=\s*`[^`]*\$\{")
+# Signs an element holds a user-entered value: an input-like ARIA role, a
+# reflected `checked`/`value` attribute, or a native field in its shadow root.
+FORM_CONTROL_RE = re.compile(
+    r"""role\s*=\s*['"](switch|checkbox|radio|slider|spinbutton|combobox|textbox|searchbox|listbox)['"]"""
+    r"""|observedAttributes[^;\]]*['"](checked|value)['"]"""
+    r"|<(input|select|textarea)\b",
+    re.IGNORECASE,
+)
 
 
 def forbidden_api_issues(path: str, source: str) -> list[CheckIssue]:
@@ -264,6 +272,52 @@ def component_issues(tag: str, path: str, source: str) -> list[CheckIssue]:
             )
         )
 
+    return issues + form_issues(path, source)
+
+
+def form_issues(path: str, source: str) -> list[CheckIssue]:
+    """Form participation. Warnings: a control that skips it still works on
+    its own, but it won't submit, reset, or disable with a <form>."""
+
+    def warn(rule: str, message: str) -> CheckIssue:
+        return CheckIssue(rule=rule, severity="warning", message=message, path=path)
+
+    if not re.search(r"\bformAssociated\b", source):
+        if FORM_CONTROL_RE.search(source):
+            return [
+                warn(
+                    "form-associated",
+                    "this looks like a form control but isn't form-associated, so it won't "
+                    "submit, reset, or disable with its <form>; add static formAssociated = "
+                    "true and use attachInternals()",
+                )
+            ]
+        return []
+
+    issues = []
+    if not re.search(r"\battachInternals\s*\(", source):
+        issues.append(
+            warn("form-internals", "formAssociated is set but attachInternals() is never called")
+        )
+    elif not re.search(r"\bsetFormValue\s*\(", source):
+        issues.append(
+            warn(
+                "form-value",
+                "call internals.setFormValue() when the value changes, or nothing is submitted",
+            )
+        )
+    missing = [
+        cb
+        for cb in ("formResetCallback", "formDisabledCallback")
+        if not re.search(rf"\b{cb}\b", source)
+    ]
+    if missing:
+        issues.append(
+            warn(
+                "form-callbacks",
+                f"add {' and '.join(missing)} so form reset and <fieldset disabled> work",
+            )
+        )
     return issues
 
 

@@ -1,7 +1,7 @@
 import pytest
 
 from app.tools.checks import check_tag
-from tests.conftest import GOOD_COMPONENT, GOOD_DEMO, GOOD_TYPES
+from tests.conftest import FORM_TOGGLE, GOOD_COMPONENT, GOOD_DEMO, GOOD_TYPES
 
 PATH = "components/counter-button.js"
 
@@ -179,3 +179,62 @@ def test_bad_tag_names():
 
 def test_demo_without_component():
     assert "missing-component" in _rules({"demos/counter-button.html": GOOD_DEMO}, severity="error")
+
+
+FORM_PATH = "components/form-toggle.js"
+
+
+def _form_rules(src):
+    return _rules({FORM_PATH: src}, tag="form-toggle", severity="warning") - {
+        "missing-demo",
+        "missing-types",
+    }
+
+
+def test_form_associated_control_is_clean():
+    assert _form_rules(FORM_TOGGLE) == set()
+
+
+@pytest.mark.parametrize(
+    "markup",
+    [
+        '<button role="switch" aria-checked="false"></button>',
+        '<div role="slider" tabindex="0"></div>',
+        '<input type="text" aria-label="Name">',
+        "<select><option>a</option></select>",
+    ],
+)
+def test_form_control_without_form_association_is_flagged(markup):
+    src = GOOD_COMPONENT.replace('<button part="button" type="button">', markup + "<button>")
+    assert "form-associated" in _rules({PATH: src}, severity="warning")
+
+
+def test_reflected_value_attribute_counts_as_a_form_control():
+    src = GOOD_COMPONENT.replace("['count']", "['value', 'max']")
+    assert "form-associated" in _rules({PATH: src}, severity="warning")
+
+
+def test_plain_button_component_is_not_asked_to_join_forms():
+    assert "form-associated" not in _rules({PATH: GOOD_COMPONENT})
+
+
+@pytest.mark.parametrize(
+    "remove,rule",
+    [
+        ("this._internals = this.attachInternals();", "form-internals"),
+        ("this._internals.setFormValue(this.checked ? this.value : null);", "form-value"),
+        ("formResetCallback() { this.checked = this._defaultChecked ?? false; }", "form-callbacks"),
+        (
+            "formDisabledCallback(disabled) { this._formDisabled = disabled; this._sync(); }",
+            "form-callbacks",
+        ),
+    ],
+)
+def test_incomplete_form_association_is_flagged(remove, rule):
+    assert remove in FORM_TOGGLE
+    assert rule in _form_rules(FORM_TOGGLE.replace(remove, ""))
+
+
+def test_form_issues_are_warnings_not_export_blockers():
+    src = FORM_TOGGLE.replace("this._internals = this.attachInternals();", "")
+    assert not _rules({FORM_PATH: src}, tag="form-toggle", severity="error")
