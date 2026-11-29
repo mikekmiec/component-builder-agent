@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { ApiError, createSession, sendDecision, sendMessage } from "./api";
+import { ApiError, createSession, getSession, sendDecision, sendMessage } from "./api";
 import type { AgentEvent, ConfirmationRequest, TraceSummary, Workspace } from "./types";
 
 export type ToolActivity = {
@@ -107,24 +107,48 @@ export function useBuilderSession() {
     [updateAssistant],
   );
 
+  /**
+   * Re-read the session from the server, which holds the real state. Used
+   * when a stream fails or ends early, so the UI can't drift from it: a
+   * failed decision request leaves the export pending on the server, and a
+   * dropped stream may have committed work the client never heard about.
+   */
+  const resync = useCallback(async () => {
+    if (!sessionId) return;
+    try {
+      const view = await getSession(sessionId);
+      setWorkspace(view.workspace);
+      setPending(view.pending_confirmation);
+    } catch {
+      // Still unreachable: the error already shown stands, and the next
+      // action will try again.
+    }
+  }, [sessionId]);
+
   const run = useCallback(
     async (events: AsyncGenerator<AgentEvent>) => {
       setBusy(true);
       setError(null);
       stepStart.current = 0;
       setEntries((prev) => [...prev, { role: "assistant", text: "", tools: [] }]);
+      let finished = false;
       try {
-        for await (const event of events) apply(event);
+        for await (const event of events) {
+          apply(event);
+          if (event.type === "turn_end") finished = event.status !== "error" && event.status !== "rejected";
+        }
+        if (!finished) throw new Error("stream ended early");
       } catch (e) {
         const message = e instanceof ApiError ? e.message : "Connection to the builder was lost.";
         updateAssistant((a) => {
-          a.error = message;
+          a.error ??= message;
         });
+        await resync();
       } finally {
         setBusy(false);
       }
     },
-    [apply, updateAssistant],
+    [apply, updateAssistant, resync],
   );
 
   const send = useCallback(
@@ -140,6 +164,8 @@ export function useBuilderSession() {
     async (approved: boolean) => {
       if (!sessionId || !pending || busy) return;
       const id = pending.id;
+      // Hide the card while the decision runs. If the request fails, `run`
+      // resyncs and the server's still-pending export brings the card back.
       setPending(null);
       await run(sendDecision(sessionId, id, approved));
     },

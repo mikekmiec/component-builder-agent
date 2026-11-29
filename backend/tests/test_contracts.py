@@ -114,3 +114,14 @@ def test_export_preview_lists_files_and_problems(ctx):
     ]
     assert preview["problems"] == []
     assert export_preview(ctx, {"package_name": "Nope!"})["problems"] == ["invalid package name"]
+
+
+@pytest.mark.parametrize("bad", [{"name": "kit"}, ["kit"], 42, None, True])
+def test_export_preview_only_passes_a_string_name_to_the_card(ctx, bad):
+    preview = export_preview(ctx, {"package_name": bad})
+    assert preview["package_name"] == "" and preview["location"] == ""
+    assert preview["problems"] == ["invalid package name"]
+
+
+def test_export_preview_handles_non_object_input(ctx):
+    assert export_preview(ctx, ["not", "an", "object"])["package_name"] == ""

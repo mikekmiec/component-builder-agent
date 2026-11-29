@@ -47,20 +47,17 @@ async def run_scenario(
     approve = scenario["on_confirm"] == "approve"
     replies: list[str] = []
     for turn in scenario["turns"]:
-        reply = []
+        reply: list[str] = []
         events = agent.send(session, turn)
-        for _ in range(MAX_CONFIRMATIONS_PER_TURN + 1):
-            pending = None
-            async for event in events:
-                if event["type"] == "text_delta":
-                    reply.append(event["text"])
-                elif event["type"] == "text_reset":
-                    reply.clear()
-                elif event["type"] == "confirmation_required":
-                    pending = event["id"]
-            if pending is None:
-                break
-            events = agent.resolve(session, pending, approved=approve)
+        asked = 0
+        while (pending := await _drain(events, reply)) is not None:
+            asked += 1
+            if asked > 2 * MAX_CONFIRMATIONS_PER_TURN:
+                raise RuntimeError(f"agent kept asking for confirmation ({asked} times)")
+            # Past the limit, decline instead of leaving the export pending:
+            # an unanswered confirmation makes the next turn raise SessionBusy.
+            ok = approve and asked <= MAX_CONFIRMATIONS_PER_TURN
+            events = agent.resolve(session, pending, approved=ok)
         replies.append("".join(reply))
     return RunRecord(
         scenario_id=scenario["id"],
@@ -68,6 +65,48 @@ async def run_scenario(
         traces=[t.to_dict() for t in session.traces],
         replies=replies,
     )
+
+
+async def _drain(events, reply: list[str]) -> str | None:
+    """Read one request's events into `reply`; return a pending confirmation id."""
+    pending = None
+    async for event in events:
+        if event["type"] == "text_delta":
+            reply.append(event["text"])
+        elif event["type"] == "text_reset":
+            reply.clear()
+        elif event["type"] == "confirmation_required":
+            pending = event["id"]
+    return pending
+
+
+async def run_and_grade(agent: ComponentAgent, scenario: dict, attempt: int) -> dict:
+    """One graded attempt. A crash fails this attempt only, so one bad
+    scenario can't throw away the rest of a paid run."""
+    try:
+        run = await run_scenario(agent, scenario)
+    except Exception as e:  # noqa: BLE001 - any crash is this attempt's failure
+        return {
+            "scenario": scenario["id"],
+            "attempt": attempt,
+            "passed": False,
+            "grades": [{"name": "run_completed", "passed": False, "detail": repr(e)}],
+            "cost_usd": 0.0,  # spend before the crash isn't recoverable here
+            "latency_ms": 0,
+            "replies": [],
+            "files": {},
+        }
+    grades = grade(run, scenario["checks"])
+    return {
+        "scenario": scenario["id"],
+        "attempt": attempt,
+        "passed": all(g.passed for g in grades),
+        "grades": [g.__dict__ for g in grades],
+        "cost_usd": round(run.cost_usd, 4),
+        "latency_ms": sum(t["latency_ms"] for t in run.traces),
+        "replies": run.replies,
+        "files": {f["path"]: f["content"] for f in run.workspace["files"]},
+    }
 
 
 async def main(argv: list[str] | None = None) -> int:
@@ -81,23 +120,15 @@ async def main(argv: list[str] | None = None) -> int:
     scenarios = load_scenarios()
     if args.scenario:
         scenarios = [s for s in scenarios if s["id"] in set(args.scenario)]
+    if not scenarios:
+        print("no scenarios match --scenario", file=sys.stderr)
+        return 2
     agent = ComponentAgent(AnthropicModel())
     sem = asyncio.Semaphore(args.concurrency)
 
     async def one(scenario: dict, attempt: int) -> dict:
         async with sem:
-            run = await run_scenario(agent, scenario)
-        grades = grade(run, scenario["checks"])
-        return {
-            "scenario": scenario["id"],
-            "attempt": attempt,
-            "passed": all(g.passed for g in grades),
-            "grades": [g.__dict__ for g in grades],
-            "cost_usd": round(run.cost_usd, 4),
-            "latency_ms": sum(t["latency_ms"] for t in run.traces),
-            "replies": run.replies,
-            "files": {f["path"]: f["content"] for f in run.workspace["files"]},
-        }
+            return await run_and_grade(agent, scenario, attempt)
 
     results = await asyncio.gather(*(one(s, i) for s in scenarios for i in range(args.repeats)))
 

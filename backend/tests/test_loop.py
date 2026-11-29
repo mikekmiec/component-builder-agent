@@ -130,6 +130,54 @@ async def test_api_error_rolls_back_to_last_checkpoint(session):
     assert COMPONENT in session.ctx.workspace.files
 
 
+async def _disconnect_at(gen, event_type):
+    """Read events until `event_type`, then drop the stream like a closed tab."""
+    seen = []
+    async for event in gen:
+        seen.append(event)
+        if event["type"] == event_type:
+            await gen.aclose()
+            return seen
+    raise AssertionError(f"no {event_type} event")
+
+
+async def test_disconnect_mid_stream_rolls_back(session):
+    agent, _ = make_agent(Step(text("Thinking about it")))
+    await _disconnect_at(agent.send(session, "build"), "text_delta")
+    assert session.messages == []
+    assert session.traces[-1].status == "error"
+
+
+async def test_disconnect_after_final_answer_keeps_it(session):
+    agent, _ = make_agent(Step(text("Here's your component.")))
+    await _disconnect_at(agent.send(session, "build"), "turn_end")
+    assert [m["role"] for m in session.messages] == ["user", "assistant"]
+    assert session.traces[-1].status == "complete"
+
+
+async def test_disconnect_while_awaiting_export_keeps_the_pending_step(session):
+    _built(session)
+    agent, _ = make_agent(
+        Step(
+            write("w1", COMPONENT, GOOD_COMPONENT + "// v2\n"),
+            tool_use("x1", "export_package", {"package_name": "kit"}),
+        ),
+        Step(text("Exported.")),
+    )
+    await _disconnect_at(agent.send(session, "update and export"), "confirmation_required")
+
+    # The write ran, so its tool_use and the pending export must survive with it.
+    assert session.ctx.workspace.files[COMPONENT].endswith("// v2\n")
+    assert [m["role"] for m in session.messages] == ["user", "assistant"]
+    assert session.pending is not None and "x1" in session.pending.awaiting
+
+    # The user can still answer the card after reconnecting.
+    events = await collect(agent.resolve(session, "x1", approved=True))
+    assert events[-1]["status"] == "complete"
+    assert (session.ctx.export_root / "kit" / COMPONENT).exists()
+    assert [m["role"] for m in session.messages] == ["user", "assistant", "user", "assistant"]
+
+
 async def test_error_on_first_step_drops_the_user_message(session):
     agent, _ = make_agent(Step(error=RuntimeError("boom")))
     await collect(agent.send(session, "build"))

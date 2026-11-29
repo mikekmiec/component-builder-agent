@@ -305,7 +305,11 @@ def export_package(inp: ExportPackageInput, ctx: ToolContext) -> ToolOutput:
 
 def export_preview(ctx: ToolContext, raw_input: Any) -> dict[str, Any]:
     """What the approval card shows for a pending export_package call."""
-    name = raw_input.get("package_name", "") if isinstance(raw_input, dict) else ""
+    name = raw_input.get("package_name") if isinstance(raw_input, dict) else None
+    if not isinstance(name, str):
+        # Streamed tool input isn't validated by the API, so this can be any
+        # JSON value; the card renders it as text.
+        name = ""
     try:
         inp = ExportPackageInput.model_validate(raw_input)
         files = _package_files(inp, ctx.workspace)
