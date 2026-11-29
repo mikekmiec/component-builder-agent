@@ -1,0 +1,123 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # Live agent evals call the Claude API and cost money, so they only run
+  # when started by hand (Actions tab -> CI -> Run workflow).
+  workflow_dispatch:
+    inputs:
+      min_pass_rate:
+        description: Fail below this scenario pass rate
+        default: "0.8"
+
+# Actions are pinned to full commit SHAs (tags can be moved; SHAs can't).
+# Dependabot proposes updates and keeps the version comments in sync.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  secret-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e  # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      # --locked: fail if uv.lock is out of date, so CI tests exactly the
+      # reviewed dependency versions.
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      # Unit tests, API tests, and grader tests. A scripted model stands in
+      # for Claude, so no API key or spend.
+      - run: uv run pytest
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
+
+  agent-evals:
+    if: github.event_name == 'workflow_dispatch'
+    needs: backend
+    runs-on: ubuntu-latest
+    # Authenticates with Workload Identity Federation: GitHub's OIDC token is
+    # exchanged for a short-lived Anthropic token, so no API key is stored.
+    # id-token: write lets this job (and only this job) request that token.
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      # Not secrets: IDs from the federation rule, stored as repo variables.
+      ANTHROPIC_FEDERATION_RULE_ID: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
+      ANTHROPIC_ORGANIZATION_ID: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
+      ANTHROPIC_SERVICE_ACCOUNT_ID: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
+      ANTHROPIC_WORKSPACE_ID: ${{ vars.ANTHROPIC_WORKSPACE_ID }}
+      OIDC_AUDIENCE: https://api.anthropic.com
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --locked
+      - name: Scenario evals (live model)
+        env:
+          MIN_PASS_RATE: ${{ inputs.min_pass_rate }}
+        run: |
+          export ANTHROPIC_IDENTITY_TOKEN_FILE="$RUNNER_TEMP/anthropic-oidc.jwt"
+          fetch_token() {
+            curl -sSf -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+              "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$OIDC_AUDIENCE" \
+              | jq -er .value > "$ANTHROPIC_IDENTITY_TOKEN_FILE.tmp"
+            mv "$ANTHROPIC_IDENTITY_TOKEN_FILE.tmp" "$ANTHROPIC_IDENTITY_TOKEN_FILE"
+          }
+          fetch_token
+          # GitHub tokens last ~5 min and the rule makes each one single-use.
+          # The SDK re-reads this file whenever it refreshes (from 120 s before
+          # expiry), so keep a fresh token in it for the whole run.
+          ( while sleep 60; do fetch_token || echo "OIDC token refresh failed" >&2; done ) &
+          refresher=$!
+          trap 'kill $refresher' EXIT
+
+          # Smoke test: one free call proves the token exchange works before
+          # spending money on the full eval run.
+          uv run python -c "import anthropic; print('WIF auth OK:', next(iter(anthropic.Anthropic().models.list(limit=1))).id)"
+
+          uv run python -m evals.run --min-pass-rate "$MIN_PASS_RATE"

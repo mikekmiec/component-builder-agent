@@ -1,0 +1,116 @@
+import json
+
+import pytest
+
+from app.tools.contracts import (
+    TOOLS,
+    SideEffect,
+    ToolError,
+    export_preview,
+    run_tool,
+    tool_definitions,
+)
+from tests.conftest import GOOD_COMPONENT, GOOD_DEMO
+
+
+def _build(ctx):
+    run_tool("write_file", {"path": "components/counter-button.js", "content": GOOD_COMPONENT}, ctx)
+    run_tool("write_file", {"path": "demos/counter-button.html", "content": GOOD_DEMO}, ctx)
+
+
+def test_definitions_are_sorted_strict_objects_and_streamed():
+    defs = tool_definitions()
+    assert [d["name"] for d in defs] == sorted(TOOLS)
+    for d in defs:
+        assert d["input_schema"]["type"] == "object"
+        assert d["input_schema"]["additionalProperties"] is False
+        assert d["eager_input_streaming"] is True
+
+
+def test_only_export_is_an_action():
+    actions = [s.name for s in TOOLS.values() if s.side_effect is SideEffect.ACTION]
+    assert actions == ["export_package"]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "../evil.js",
+        "components/../../x.js",
+        "components/Upper.js",
+        "index.js",
+        "demos/a.js",
+        "/etc/passwd",
+    ],
+)
+def test_write_rejects_paths_outside_the_layout(ctx, path):
+    with pytest.raises(ToolError, match="not allowed"):
+        run_tool("write_file", {"path": path, "content": "x"}, ctx)
+    assert ctx.workspace.files == {}
+
+
+def test_write_returns_checks(ctx):
+    out = run_tool(
+        "write_file", {"path": "components/counter-button.js", "content": "fetch('/x')"}, ctx
+    )
+    assert out.workspace_changed
+    result = json.loads(out.content.split("Checks for <counter-button>: ", 1)[1])
+    rules = {i["rule"] for i in result[0]["issues"]}
+    assert {"no-network", "define"} <= rules
+
+
+def test_invalid_input_is_a_tool_error(ctx):
+    with pytest.raises(ToolError, match="invalid input"):
+        run_tool("write_file", {"path": "components/a-b.js"}, ctx)
+    with pytest.raises(ToolError, match="invalid input"):
+        run_tool("export_package", {"package_name": "Bad Name"}, ctx)
+
+
+def test_search_patterns(ctx):
+    found = json.loads(run_tool("search_patterns", {"query": "toggle switch"}, ctx).content)
+    assert found[0]["id"] == "pt_switch"
+    assert "No matching" in run_tool("search_patterns", {"query": "spaceship"}, ctx).content
+
+
+def test_export_writes_a_package(ctx):
+    _build(ctx)
+    out = run_tool("export_package", {"package_name": "my-widgets"}, ctx)
+    root = ctx.export_root / "my-widgets"
+    assert "Exported" in out.content
+    assert (root / "components/counter-button.js").read_text() == GOOD_COMPONENT
+    assert (root / "index.js").read_text() == "import './components/counter-button.js';\n"
+    manifest = json.loads((root / "package.json").read_text())
+    assert manifest["name"] == "my-widgets"
+    assert manifest["exports"]["./counter-button"] == "./components/counter-button.js"
+    assert ctx.workspace.exports[0].package_name == "my-widgets"
+
+
+def test_export_refuses_check_errors(ctx):
+    _build(ctx)
+    bad = GOOD_COMPONENT + "localStorage.clear();\n"
+    run_tool("write_file", {"path": "components/counter-button.js", "content": bad}, ctx)
+    with pytest.raises(ToolError, match="check errors in: counter-button"):
+        run_tool("export_package", {"package_name": "my-widgets"}, ctx)
+    assert not ctx.export_root.exists()
+
+
+def test_export_refuses_empty_and_overwrite(ctx):
+    with pytest.raises(ToolError, match="no components"):
+        run_tool("export_package", {"package_name": "my-widgets"}, ctx)
+    _build(ctx)
+    run_tool("export_package", {"package_name": "my-widgets"}, ctx)
+    with pytest.raises(ToolError, match="already exists"):
+        run_tool("export_package", {"package_name": "my-widgets"}, ctx)
+
+
+def test_export_preview_lists_files_and_problems(ctx):
+    _build(ctx)
+    preview = export_preview(ctx, {"package_name": "my-widgets"})
+    assert [f["path"] for f in preview["files"]] == [
+        "components/counter-button.js",
+        "demos/counter-button.html",
+        "index.js",
+        "package.json",
+    ]
+    assert preview["problems"] == []
+    assert export_preview(ctx, {"package_name": "Nope!"})["problems"] == ["invalid package name"]
