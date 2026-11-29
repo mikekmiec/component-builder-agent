@@ -42,6 +42,24 @@ if (!customElements.get('counter-button')) {
 
 GOOD_DEMO = "<counter-button>Clicks</counter-button>\n"
 
+GOOD_TYPES = """\
+export declare class CounterButton extends HTMLElement {
+  /** Number of clicks so far. Reflects the `count` attribute. */
+  count: number;
+  addEventListener<K extends keyof HTMLElementEventMap>(
+    type: K,
+    listener: (this: CounterButton, ev: HTMLElementEventMap[K]) => void,
+    options?: boolean | AddEventListenerOptions,
+  ): void;
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    "counter-button": CounterButton;
+  }
+}
+"""
+
 
 def text(t: str) -> SimpleNamespace:
     return SimpleNamespace(type="text", text=t)

@@ -13,6 +13,7 @@ export type ComponentStatus = {
   tag: string;
   component_path: string | null;
   demo_path: string | null;
+  types_path: string | null;
   issues: CheckIssue[];
 };
 

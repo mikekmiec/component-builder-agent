@@ -17,7 +17,8 @@ Tools fall into three classes:
 Guardrails live in the handlers, not in the prompt, so they hold even if
 the model is confused or manipulated:
 
-- writes are confined to `components/<tag>.js` and `demos/<tag>.html`
+- writes are confined to `components/<tag>.js`, `components/<tag>.d.ts`,
+  and `demos/<tag>.html`
   (no path traversal, no other file types)
 - export refuses while any component has a check error, including
   network, storage, and eval APIs
@@ -36,7 +37,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field, ValidationError
 
-from app.models import PATH_RE, Export, Workspace
+from app.models import PATH_RE, Export, Workspace, tag_of
 from app.tools.checks import check_tag
 from app.tools.patterns import MockPatternProvider, PatternProvider
 
@@ -163,7 +164,8 @@ class ReadFileInput(BaseModel):
 
 class WriteFileInput(BaseModel):
     path: str = Field(
-        description="components/<tag>.js for the element, demos/<tag>.html for its demo."
+        description="components/<tag>.js for the element, components/<tag>.d.ts for its "
+        "TypeScript declarations, demos/<tag>.html for its demo."
     )
     content: str = Field(max_length=MAX_FILE_CHARS, description="The whole file.")
 
@@ -210,8 +212,11 @@ def _tag_for(path: str) -> str:
     if not m:
         # Path guardrail: only the two known layouts, so no traversal and
         # no stray files in an export.
-        raise ToolError(f"path {path!r} not allowed; use components/<tag>.js or demos/<tag>.html")
-    return m.group("c") or m.group("d")
+        raise ToolError(
+            f"path {path!r} not allowed; use components/<tag>.js, "
+            "components/<tag>.d.ts, or demos/<tag>.html"
+        )
+    return tag_of(m)
 
 
 def write_file(inp: WriteFileInput, ctx: ToolContext) -> ToolOutput:
@@ -251,7 +256,7 @@ def export_problems(ctx: ToolContext, package_name: str) -> list[str]:
     re-checked by the handler after approval."""
     ws = ctx.workspace
     problems = []
-    if not any(p.startswith("components/") for p in ws.files):
+    if not any(PATH_RE.match(p) and p.endswith(".js") for p in ws.files):
         problems.append("there are no components to export")
     blocked = [s.tag for s in ws.status() if s.errors]
     if blocked:
@@ -269,17 +274,37 @@ def _package_files(inp: ExportPackageInput, ws: Workspace) -> dict[str, str]:
     files = dict(ws.files)
     tags = [t for t in ws.tags if f"components/{t}.js" in ws.files]
     files["index.js"] = "".join(f"import './components/{t}.js';\n" for t in tags)
-    manifest = {
+    typed = {t for t in tags if f"components/{t}.d.ts" in ws.files}
+
+    def entry(js: str, dts: str | None) -> str | dict[str, str]:
+        # "types" must come first in a conditional export.
+        return {"types": dts, "default": js} if dts else js
+
+    manifest: dict = {
         "name": inp.package_name,
         "version": "0.1.0",
         "description": inp.description,
         "type": "module",
         "main": "index.js",
+    }
+    if typed:
+        # Importing a component's .js pulls in its sibling .d.ts, including
+        # the HTMLElementTagNameMap entry, so the index just mirrors index.js.
+        files["index.d.ts"] = (
+            "".join(f"import './components/{t}.js';\n" for t in tags if t in typed) + "export {};\n"
+        )
+        manifest["types"] = "index.d.ts"
+    manifest |= {
         "exports": {
-            ".": "./index.js",
-            **{f"./{t}": f"./components/{t}.js" for t in tags},
+            ".": entry("./index.js", "./index.d.ts" if typed else None),
+            **{
+                f"./{t}": entry(
+                    f"./components/{t}.js", f"./components/{t}.d.ts" if t in typed else None
+                )
+                for t in tags
+            },
         },
-        "files": ["index.js", "components"],
+        "files": ["index.js", *(["index.d.ts"] if typed else []), "components"],
         "sideEffects": True,
         "license": "MIT",
     }
@@ -356,8 +381,9 @@ TOOLS: dict[str, ToolSpec] = {
         ToolSpec(
             "write_file",
             "Create or replace a workspace file. Paths are components/<tag>.js (one "
-            "custom element) or demos/<tag>.html (its demo markup). Returns the checks "
-            "for that component; fix any errors before finishing.",
+            "custom element), components/<tag>.d.ts (its TypeScript declarations), or "
+            "demos/<tag>.html (its demo markup). Returns the checks for that component; "
+            "fix any errors before finishing.",
             WriteFileInput,
             write_file,
             SideEffect.STATE,

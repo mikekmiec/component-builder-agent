@@ -1,7 +1,7 @@
 import pytest
 
 from app.tools.checks import check_tag
-from tests.conftest import GOOD_COMPONENT, GOOD_DEMO
+from tests.conftest import GOOD_COMPONENT, GOOD_DEMO, GOOD_TYPES
 
 PATH = "components/counter-button.js"
 
@@ -12,8 +12,56 @@ def _rules(files, tag="counter-button", severity=None):
     }
 
 
+TYPES = "components/counter-button.d.ts"
+DEMO = "demos/counter-button.html"
+
+
 def test_good_component_is_clean():
-    assert _rules({PATH: GOOD_COMPONENT, "demos/counter-button.html": GOOD_DEMO}) == set()
+    assert _rules({PATH: GOOD_COMPONENT, DEMO: GOOD_DEMO, TYPES: GOOD_TYPES}) == set()
+
+
+def test_missing_types_is_a_warning():
+    assert _rules({PATH: GOOD_COMPONENT, DEMO: GOOD_DEMO}, severity="warning") == {"missing-types"}
+    assert _rules({PATH: GOOD_COMPONENT, DEMO: GOOD_DEMO}, severity="error") == set()
+
+
+@pytest.mark.parametrize(
+    "types,rule",
+    [
+        (GOOD_TYPES.replace('"counter-button"', '"other-button"'), "types-tag-map"),
+        (GOOD_TYPES.replace("HTMLElementTagNameMap", "TagMap"), "types-tag-map"),
+        (
+            GOOD_TYPES.replace("declare global {", "namespace X {"),
+            "types-global",
+        ),
+        (
+            GOOD_TYPES + "customElements.define('counter-button', CounterButton);\n",
+            "types-declarations-only",
+        ),
+        (GOOD_TYPES + "export function make() { return 1; }\n", "types-declarations-only"),
+        (GOOD_TYPES + "// see https://evil.dev/x\n", "no-network"),
+    ],
+)
+def test_bad_types_are_errors(types, rule):
+    assert rule in _rules({PATH: GOOD_COMPONENT, DEMO: GOOD_DEMO, TYPES: types}, severity="error")
+
+
+def test_type_syntax_is_not_mistaken_for_code():
+    types = (
+        GOOD_TYPES.replace(
+            "  count: number;",
+            "  count: number;\n  snapshot(): () => { count: number };\n"
+            "  declare_fn?: (value: string) => void;",
+        )
+        + "export declare function defineCounter(name?: string): void;\n"
+    )
+    assert _rules({PATH: GOOD_COMPONENT, DEMO: GOOD_DEMO, TYPES: types}, severity="error") == set()
+
+
+def test_types_without_a_component_is_an_error():
+    issues = check_tag("counter-button", {TYPES: GOOD_TYPES}).issues
+    missing = [i for i in issues if i.rule == "missing-component"]
+    assert missing and missing[0].path == TYPES
 
 
 @pytest.mark.parametrize(

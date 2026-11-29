@@ -30,7 +30,8 @@ const inline = (code: string) => code.replace(/<\/(script)/gi, "<\\/$1");
 
 export function previewDocument(workspace: Workspace, tag: string): string {
   const scripts = workspace.files
-    .filter((f) => f.path.startsWith("components/"))
+    // Only the .js files run; a .d.ts next to them is declarations for TypeScript users.
+    .filter((f) => f.path.startsWith("components/") && f.path.endsWith(".js"))
     // One module per component, so an error in one doesn't stop the others.
     .map((f) => `<script type="module">\n${inline(f.content)}\n</script>`)
     .join("\n");

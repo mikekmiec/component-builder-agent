@@ -281,19 +281,61 @@ def demo_issues(tag: str, path: str, source: str) -> list[CheckIssue]:
     return issues
 
 
+def types_issues(tag: str, path: str, source: str) -> list[CheckIssue]:
+    """Structural checks for components/<tag>.d.ts. Nothing here compiles
+    it: a type error in the declarations isn't caught, only a file that
+    doesn't register the tag or isn't declarations at all."""
+    issues = forbidden_api_issues(path, source)
+    tag_entry = re.compile(
+        r"interface\s+HTMLElementTagNameMap\s*\{[^}]*['\"]" + re.escape(tag) + r"['\"]\s*:"
+    )
+    if not tag_entry.search(source):
+        issues.append(
+            CheckIssue(
+                rule="types-tag-map",
+                severity="error",
+                message=f"declare the element in HTMLElementTagNameMap under '{tag}' "
+                "(inside `declare global`), so querySelector and createElement are typed",
+                path=path,
+            )
+        )
+    elif "declare global" not in source:
+        issues.append(
+            CheckIssue(
+                rule="types-global",
+                severity="error",
+                message="put the HTMLElementTagNameMap entry inside `declare global { ... }`",
+                path=path,
+            )
+        )
+    if re.search(r"\bcustomElements\s*\.\s*define\b|\bfunction\s+\w+\s*\([^)]*\)\s*\{", source):
+        issues.append(
+            CheckIssue(
+                rule="types-declarations-only",
+                severity="error",
+                message="a .d.ts holds declarations only; implementation code belongs in the .js",
+                path=path,
+            )
+        )
+    return issues
+
+
 def check_tag(tag: str, files: dict[str, str]) -> ComponentStatus:
     component_path = f"components/{tag}.js"
+    types_path = f"components/{tag}.d.ts"
     demo_path = f"demos/{tag}.html"
     component = files.get(component_path)
+    types = files.get(types_path)
     demo = files.get(demo_path)
     issues: list[CheckIssue] = []
     if component is None:
+        orphan = demo_path if demo is not None else types_path
         issues.append(
             CheckIssue(
                 rule="missing-component",
                 severity="error",
-                message=f"demo exists but {component_path} doesn't",
-                path=demo_path,
+                message=f"{orphan} exists but {component_path} doesn't",
+                path=orphan,
             )
         )
     else:
@@ -309,9 +351,22 @@ def check_tag(tag: str, files: dict[str, str]) -> ComponentStatus:
         )
     else:
         issues += demo_issues(tag, demo_path, demo)
+    if types is None:
+        if component is not None:
+            issues.append(
+                CheckIssue(
+                    rule="missing-types",
+                    severity="warning",
+                    message=f"add {types_path} so TypeScript users get typed access to <{tag}>",
+                    path=component_path,
+                )
+            )
+    else:
+        issues += types_issues(tag, types_path, types)
     return ComponentStatus(
         tag=tag,
         component_path=component_path if component is not None else None,
         demo_path=demo_path if demo is not None else None,
+        types_path=types_path if types is not None else None,
         issues=issues,
     )

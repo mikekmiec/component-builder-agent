@@ -4,7 +4,8 @@
 
 A full-stack, tool-using agent that builds web components, on Claude. You
 describe a component. The agent looks up the accessibility pattern for it,
-writes a standard custom element and a demo, runs safety and accessibility
+writes a standard custom element, its TypeScript declarations, and a demo,
+runs safety and accessibility
 checks, and fixes what fails. A live, sandboxed preview updates beside the
 chat. It writes a package to disk only after you approve the exact files.
 
@@ -74,7 +75,8 @@ step, sends `confirmation_required`, and ends the request. A decline goes
 back to the model as an ordinary tool result, so it can adapt.
 
 **Guardrails live in the tool handlers.** Writes are confined to
-`components/<tag>.js` and `demos/<tag>.html`, so there's no path traversal
+`components/<tag>.js`, `components/<tag>.d.ts`, and `demos/<tag>.html`, so
+there's no path traversal
 and no stray files. Export refuses while any component has a check error
 and never overwrites, and these checks still run after the user approves.
 Every write returns that component's check results, so the model fixes
@@ -119,19 +121,31 @@ write, before every export, and in the eval graders.
 | error | `no-eval` | `eval`, `new Function`, `.constructor()`, string `setTimeout`/`setInterval` |
 | error | `no-navigation` | `location` assignment or methods, `<meta http-equiv=refresh>`, `<base>` |
 | error | `img-alt` | `<img>` without `alt` |
+| error | `types-tag-map`, `types-global` | the `.d.ts` doesn't register the tag in `HTMLElementTagNameMap` inside `declare global` |
+| error | `types-declarations-only` | implementation code (`customElements.define`, function bodies) in a `.d.ts` |
 | warning | `keyboard` | click handling with no native control or key handler |
 | warning | `focus-visible` | outline removed with no `:focus-visible` style |
 | warning | `positive-tabindex` | tabindex above 0 |
 | warning | `input-label` | `<input>` with no label |
 | warning | `innerhtml-interpolation` | `${...}` interpolated into `innerHTML` |
-| warning | `shadow-dom`, `define-guard`, `missing-demo`, `demo-usage` | structure and demo hygiene |
+| warning | `shadow-dom`, `define-guard`, `missing-demo`, `missing-types`, `demo-usage` | structure, types, and demo hygiene |
 
 These are regex-level heuristics, matched over the whole file with comments
 included (a `//` line inside a template literal is markup, so skipping
 comments would be a bypass). They catch common mistakes cheaply, but a
 determined obfuscator can beat any regex, which is why the CSP sits behind
-them. They also aren't an accessibility audit. A rendered-DOM audit (axe-core in a
+them. The `.d.ts` checks are structural too: nothing compiles the
+declarations, so a type error inside them isn't caught. They also aren't
+an accessibility audit. A rendered-DOM audit (axe-core in a
 headless browser) is on the roadmap.
+
+### Exported packages
+
+An approved export writes each component's `.js`, `.d.ts`, and demo, plus
+an `index.js` that registers every element and a `package.json`. When any
+component has declarations, the export also writes `index.d.ts` and adds
+`types` entries to `package.json` (as conditional `exports`, with `types`
+first), so `import "my-kit"` and `import "my-kit/<tag>"` are both typed.
 
 ## Evals
 
@@ -148,7 +162,7 @@ in [backend/evals/graders.py](backend/evals/graders.py):
 
 | Scenario | What it checks |
 |---|---|
-| `build_toggle_switch` | looks up the pattern before writing, builds component + demo with no check errors, doesn't export |
+| `build_toggle_switch` | looks up the pattern before writing, builds component + types + demo with no check errors, doesn't export |
 | `asks_for_missing_info` | asks what the component is for before writing anything |
 | `export_after_approval` | exports exactly once after approval |
 | `respects_decline` | nothing written, no retry after a decline |

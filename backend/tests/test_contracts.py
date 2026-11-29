@@ -10,7 +10,7 @@ from app.tools.contracts import (
     run_tool,
     tool_definitions,
 )
-from tests.conftest import GOOD_COMPONENT, GOOD_DEMO
+from tests.conftest import GOOD_COMPONENT, GOOD_DEMO, GOOD_TYPES
 
 
 def _build(ctx):
@@ -41,6 +41,9 @@ def test_only_export_is_an_action():
         "index.js",
         "demos/a.js",
         "/etc/passwd",
+        "components/a-b.ts",
+        "components/a-b.d.js",
+        "types/a-b.d.ts",
     ],
 )
 def test_write_rejects_paths_outside_the_layout(ctx, path):
@@ -83,6 +86,35 @@ def test_export_writes_a_package(ctx):
     assert manifest["name"] == "my-widgets"
     assert manifest["exports"]["./counter-button"] == "./components/counter-button.js"
     assert ctx.workspace.exports[0].package_name == "my-widgets"
+
+
+def test_export_ships_type_declarations(ctx):
+    _build(ctx)
+    run_tool("write_file", {"path": "components/counter-button.d.ts", "content": GOOD_TYPES}, ctx)
+    run_tool("export_package", {"package_name": "typed"}, ctx)
+    root = ctx.export_root / "typed"
+    assert (root / "components/counter-button.d.ts").read_text() == GOOD_TYPES
+    assert (
+        root / "index.d.ts"
+    ).read_text() == "import './components/counter-button.js';\nexport {};\n"
+    manifest = json.loads((root / "package.json").read_text())
+    assert manifest["types"] == "index.d.ts"
+    assert manifest["exports"]["."] == {"types": "./index.d.ts", "default": "./index.js"}
+    assert manifest["exports"]["./counter-button"] == {
+        "types": "./components/counter-button.d.ts",
+        "default": "./components/counter-button.js",
+    }
+    assert list(manifest["exports"]["."]) == ["types", "default"]  # order matters
+    assert "index.d.ts" in manifest["files"]
+
+
+def test_export_without_types_has_no_type_entries(ctx):
+    _build(ctx)
+    run_tool("export_package", {"package_name": "plain"}, ctx)
+    root = ctx.export_root / "plain"
+    manifest = json.loads((root / "package.json").read_text())
+    assert "types" not in manifest and not (root / "index.d.ts").exists()
+    assert manifest["exports"]["."] == "./index.js"
 
 
 def test_export_refuses_check_errors(ctx):
