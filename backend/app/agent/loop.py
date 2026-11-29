@@ -61,6 +61,14 @@ class SessionBusy(Exception):
     is pending."""
 
 
+class RequestRunning(SessionBusy):
+    """Another request is already running for this session."""
+
+
+class ExportPending(SessionBusy):
+    """An export is waiting on the user's approve or decline decision."""
+
+
 @dataclass
 class PendingStep:
     """A model step whose tool calls are partly waiting on the user."""
@@ -97,9 +105,9 @@ class ComponentAgent:
     async def send(self, session: Session, text: str) -> AsyncIterator[Event]:
         """Run one user message to completion, yielding events."""
         if session.lock.locked():
-            raise SessionBusy("a request is already running for this session")
+            raise RequestRunning("a request is already running for this session")
         if session.pending:
-            raise SessionBusy("approve or decline the pending export first")
+            raise ExportPending("approve or decline the pending export first")
         async with session.lock:
             trace = TurnTrace(session_id=session.id, kind="message")
             session.messages.append({"role": "user", "content": text})
@@ -116,7 +124,7 @@ class ComponentAgent:
     ) -> AsyncIterator[Event]:
         """Apply the user's decision on a pending action and resume."""
         if session.lock.locked():
-            raise SessionBusy("a request is already running for this session")
+            raise RequestRunning("a request is already running for this session")
         pending = session.pending
         if pending is None or tool_use_id not in pending.awaiting:
             raise KeyError(tool_use_id)

@@ -10,6 +10,7 @@ Run with:  uv run uvicorn app.main:app --reload
 
 from __future__ import annotations
 
+import logging
 import os
 from collections import OrderedDict
 from collections.abc import AsyncIterator
@@ -21,10 +22,37 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from app.agent.loop import ComponentAgent, Event, Session, SessionBusy, encode_sse
+from app.agent.loop import (
+    ComponentAgent,
+    Event,
+    ExportPending,
+    RequestRunning,
+    Session,
+    SessionBusy,
+    encode_sse,
+)
 from app.observability import TraceSink
 
 MAX_SESSIONS = 500
+
+logger = logging.getLogger(__name__)
+
+# Client-safe text for each way a stream can be rejected after it starts. The
+# text is picked by exception type and never built from the exception, so
+# nothing internal can reach the client (CodeQL py/stack-trace-exposure).
+REJECTIONS: tuple[tuple[type[Exception], str], ...] = (
+    (RequestRunning, "A request is already running for this session."),
+    (ExportPending, "Approve or decline the pending export first."),
+    (KeyError, "That export is no longer waiting for a decision."),
+)
+REJECTION_FALLBACK = "This request couldn't be started. Please retry."
+
+
+def rejection_message(error: Exception) -> str:
+    for kind, message in REJECTIONS:
+        if isinstance(error, kind):
+            return message
+    return REJECTION_FALLBACK
 
 
 class SessionStore:
@@ -91,8 +119,10 @@ def create_app(agent: ComponentAgent | None = None) -> FastAPI:
                     async for event in stream_events:
                         yield encode_sse(event)
             except (SessionBusy, KeyError) as e:
-                # Lost a race with a concurrent request on this session.
-                yield encode_sse({"type": "error", "message": str(e)})
+                # Lost a race with a concurrent request on this session. The
+                # details go to the server log; the client gets fixed text.
+                logger.info("stream rejected: %r", e)
+                yield encode_sse({"type": "error", "message": rejection_message(e)})
                 yield encode_sse({"type": "turn_end", "status": "rejected", "trace": None})
 
         return StreamingResponse(

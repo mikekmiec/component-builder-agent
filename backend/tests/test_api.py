@@ -3,7 +3,8 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from app.main import create_app
+from app.agent.loop import ExportPending, RequestRunning, SessionBusy
+from app.main import REJECTION_FALLBACK, create_app
 from tests.conftest import GOOD_COMPONENT, Step, make_agent, text, tool_use, write
 
 
@@ -68,3 +69,42 @@ def test_unknown_session_and_bad_input():
     assert client.get("/api/sessions/nope").status_code == 404
     sid = client.post("/api/sessions").json()["id"]
     assert client.post(f"/api/sessions/{sid}/messages", json={"text": ""}).status_code == 422
+
+
+SECRET = "/srv/app/internal.py line 42: token=abc123"
+
+
+class _RejectingAgent:
+    """Passes the route's pre-checks, then loses the race inside the stream."""
+
+    def __init__(self, error: Exception):
+        self.error = error
+
+    async def send(self, session, text):
+        raise self.error
+        yield  # makes this an async generator
+
+    async def resolve(self, session, tool_use_id, approved):
+        raise self.error
+        yield
+
+
+@pytest.mark.parametrize(
+    "error,message",
+    [
+        (RequestRunning(SECRET), "A request is already running for this session."),
+        (ExportPending(SECRET), "Approve or decline the pending export first."),
+        (KeyError(SECRET), "That export is no longer waiting for a decision."),
+        (SessionBusy(SECRET), REJECTION_FALLBACK),
+    ],
+)
+def test_rejections_send_fixed_text_not_exception_details(error, message, caplog):
+    client = TestClient(create_app(_RejectingAgent(error)))
+    sid = client.post("/api/sessions").json()["id"]
+    with caplog.at_level("INFO", logger="app.main"):
+        r = client.post(f"/api/sessions/{sid}/messages", json={"text": "hi"})
+    events = _events(r)
+    assert events[0] == {"type": "error", "message": message}
+    assert events[1]["status"] == "rejected"
+    assert "abc123" not in r.text and "internal.py" not in r.text
+    assert "abc123" in caplog.text  # the details stay in the server log
