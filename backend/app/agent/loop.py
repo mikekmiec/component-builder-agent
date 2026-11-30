@@ -45,6 +45,7 @@ from app.tools.contracts import (
     ToolContext,
     ToolError,
     export_preview,
+    prefetch_searches,
     run_tool,
     tool_definitions,
 )
@@ -268,6 +269,8 @@ class ComponentAgent:
             # together; a disconnect before this point rolls back cleanly.
             for block in tool_uses:
                 yield _tool_call_event(block.id, block.name, block.input)
+            # Slow, side-effect-free work goes off the event loop first.
+            await prefetch_searches(session.ctx, [(b.name, b.input) for b in tool_uses])
             pending = PendingStep(order=[b.id for b in tool_uses], results={}, awaiting={})
             events: list[Event] = []
             for block in tool_uses:
@@ -280,6 +283,7 @@ class ComponentAgent:
                 )
                 pending.results[block.id] = result
                 events.extend(call_events)
+            session.ctx.prefetched.clear()  # results are for this step only
 
             if pending.awaiting:
                 # Committed: the tool_use stays in the history, waiting on the
