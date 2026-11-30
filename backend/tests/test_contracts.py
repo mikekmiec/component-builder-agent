@@ -69,10 +69,68 @@ def test_invalid_input_is_a_tool_error(ctx):
         run_tool("export_package", {"package_name": "Bad Name"}, ctx)
 
 
-def test_search_patterns(ctx):
+def test_search_patterns_returns_cited_passages_and_records_them(ctx):
     found = json.loads(run_tool("search_patterns", {"query": "toggle switch"}, ctx).content)
-    assert found[0]["id"] == "pt_switch"
+    assert found[0]["pattern"] == "switch"
+    assert {"id", "section", "url", "text"} <= set(found[0])
+    assert set(ctx.workspace.retrieved) == {p["id"] for p in found}
     assert "No matching" in run_tool("search_patterns", {"query": "spaceship"}, ctx).content
+
+
+def _write_js(ctx, **extra):
+    return run_tool(
+        "write_file",
+        {"path": "components/counter-button.js", "content": GOOD_COMPONENT, **extra},
+        ctx,
+    )
+
+
+def _cited(ctx):
+    return [s.id for s in ctx.workspace.status_of("counter-button").sources]
+
+
+def test_component_cites_retrieved_passages(ctx):
+    run_tool("search_patterns", {"query": "button"}, ctx)
+    ids = list(ctx.workspace.retrieved)[:2]
+    out = _write_js(ctx, sources=ids)
+    assert json.loads(out.content.split(": ", 1)[1])[0]["sources"] == ids
+    assert _cited(ctx) == ids
+    status = ctx.workspace.status_of("counter-button")
+    assert "pattern-sources" not in {i.rule for i in status.issues}
+    assert status.sources[0].url.startswith("https://www.w3.org/")
+
+
+def test_rewrite_without_sources_keeps_them_and_delete_clears_them(ctx):
+    run_tool("search_patterns", {"query": "button"}, ctx)
+    ids = list(ctx.workspace.retrieved)[:1]
+    _write_js(ctx, sources=ids)
+    _write_js(ctx)
+    assert _cited(ctx) == ids
+    run_tool("delete_file", {"path": "components/counter-button.js"}, ctx)
+    assert "counter-button" not in ctx.workspace.sources
+
+
+def test_sources_that_were_not_retrieved_are_refused_before_writing(ctx):
+    with pytest.raises(ToolError, match="cite only passage ids that search_patterns returned"):
+        _write_js(ctx, sources=["switch/keyboard_interaction"])
+    assert ctx.workspace.files == {}
+
+
+def test_sources_only_go_with_the_component_file(ctx):
+    run_tool("search_patterns", {"query": "button"}, ctx)
+    ids = list(ctx.workspace.retrieved)[:1]
+    with pytest.raises(ToolError, match="sources go with the component file"):
+        run_tool(
+            "write_file",
+            {"path": "components/counter-button.d.ts", "content": GOOD_TYPES, "sources": ids},
+            ctx,
+        )
+
+
+def test_component_with_no_sources_gets_a_warning(ctx):
+    _write_js(ctx)
+    issues = ctx.workspace.status_of("counter-button").issues
+    assert [i.severity for i in issues if i.rule == "pattern-sources"] == ["warning"]
 
 
 def test_export_writes_a_package(ctx):
@@ -157,3 +215,12 @@ def test_export_preview_only_passes_a_string_name_to_the_card(ctx, bad):
 
 def test_export_preview_handles_non_object_input(ctx):
     assert export_preview(ctx, ["not", "an", "object"])["package_name"] == ""
+
+
+def test_source_urls_must_be_https():
+    from pydantic import ValidationError
+
+    from app.models import Source
+
+    with pytest.raises(ValidationError):
+        Source(id="a/b", pattern="a", pattern_name="A", section="S", url="javascript:alert(1)")

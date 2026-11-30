@@ -10,11 +10,12 @@ Run with:  uv run uvicorn app.main:app --reload
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from collections import OrderedDict
 from collections.abc import AsyncIterator
-from contextlib import aclosing
+from contextlib import aclosing, asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
@@ -32,6 +33,7 @@ from app.agent.loop import (
     encode_sse,
 )
 from app.observability import TraceSink
+from app.tools.patterns import default_provider
 
 MAX_SESSIONS = 500
 
@@ -94,7 +96,15 @@ def _default_agent() -> ComponentAgent:
 
 
 def create_app(agent: ComponentAgent | None = None) -> FastAPI:
-    app = FastAPI(title="Component Builder Agent")
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        # Build the shared pattern index before serving, so a bad
+        # PATTERN_SEARCH fails at launch, and dense mode's embedding (and its
+        # first model download) doesn't land on the first user's request.
+        await asyncio.to_thread(default_provider)
+        yield
+
+    app = FastAPI(title="Component Builder Agent", lifespan=lifespan)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=os.environ.get("FRONTEND_ORIGIN", "http://localhost:3000").split(","),

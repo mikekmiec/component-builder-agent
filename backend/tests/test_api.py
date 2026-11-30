@@ -108,3 +108,16 @@ def test_rejections_send_fixed_text_not_exception_details(error, message, caplog
     assert events[1]["status"] == "rejected"
     assert "abc123" not in r.text and "internal.py" not in r.text
     assert "abc123" in caplog.text  # the details stay in the server log
+
+
+def test_bad_search_config_fails_at_startup(monkeypatch):
+    from app.tools.patterns import default_provider
+
+    monkeypatch.setenv("PATTERN_SEARCH", "nonsense")
+    default_provider.cache_clear()
+    try:
+        with pytest.raises(ValueError, match="unknown search mode"):
+            with TestClient(create_app(_RejectingAgent(KeyError("x")))):
+                pass
+    finally:
+        default_provider.cache_clear()

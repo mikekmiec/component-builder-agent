@@ -11,6 +11,10 @@ A workspace is an in-memory set of files with a fixed layout:
     demos/<tag>.html        a usage example for that element
 
 Nothing touches the real filesystem until an approved export.
+
+The workspace also records grounding: every pattern passage the agent
+retrieved, and which of those each component cites as the guidance it
+followed.
 """
 
 from __future__ import annotations
@@ -56,12 +60,23 @@ class CheckIssue(BaseModel):
     line: int | None = None
 
 
+class Source(BaseModel):
+    """A retrieved pattern passage, as a component cites it."""
+
+    id: str
+    pattern: str
+    pattern_name: str
+    section: str
+    url: str = Field(pattern=r"^https://")  # rendered as a link in the app
+
+
 class ComponentStatus(BaseModel):
     tag: str
     component_path: str | None
     demo_path: str | None
     types_path: str | None = None
     issues: list[CheckIssue]
+    sources: list[Source] = Field(default_factory=list)
 
     @property
     def errors(self) -> int:
@@ -77,6 +92,11 @@ class Export(BaseModel):
 class Workspace(BaseModel):
     files: dict[str, str] = Field(default_factory=dict)
     exports: list[Export] = Field(default_factory=list)
+    # Every passage search_patterns returned this session, by id. A component
+    # may cite only these.
+    retrieved: dict[str, Source] = Field(default_factory=dict)
+    # tag -> ids of the passages that component follows.
+    sources: dict[str, list[str]] = Field(default_factory=dict)
 
     @property
     def tags(self) -> list[str]:
@@ -87,10 +107,26 @@ class Workspace(BaseModel):
                 tags.add(tag_of(m))
         return sorted(tags)
 
-    def status(self) -> list[ComponentStatus]:
+    def status_of(self, tag: str) -> ComponentStatus:
+        """The checks for one component, plus the sources it cites."""
         from app.tools.checks import check_tag
 
-        return [check_tag(tag, self.files) for tag in self.tags]
+        status = check_tag(tag, self.files)
+        status.sources = [self.retrieved[i] for i in self.sources.get(tag, [])]
+        if status.component_path and not status.sources:
+            status.issues.append(
+                CheckIssue(
+                    rule="pattern-sources",
+                    severity="warning",
+                    message="cites no pattern passages; for an interactive widget, call "
+                    "search_patterns and pass the ids you followed as write_file `sources`",
+                    path=status.component_path,
+                )
+            )
+        return status
+
+    def status(self) -> list[ComponentStatus]:
+        return [self.status_of(tag) for tag in self.tags]
 
     def snapshot(self) -> dict:
         """Serialized form sent to the frontend and the eval graders."""

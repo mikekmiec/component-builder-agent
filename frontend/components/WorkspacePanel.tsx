@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { previewDocument } from "@/lib/preview";
-import type { ComponentStatus, Workspace } from "@/lib/types";
+import type { ComponentStatus, Source, Workspace } from "@/lib/types";
 
 type View = "preview" | "code";
 
@@ -24,6 +24,25 @@ function Checks({ status }: { status: ComponentStatus }) {
               {issue.line != null && `:${issue.line}`} · {issue.rule}
             </span>
           </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** The APG passages the component cites, linked to the guide. */
+function Sources({ sources }: { sources: Source[] }) {
+  if (sources.length === 0) {
+    return <p className="sources-none">No pattern guidance cited.</p>;
+  }
+  return (
+    <ul className="sources" aria-label="Pattern sources">
+      {sources.map((s) => (
+        <li key={s.id}>
+          <a href={s.url} target="_blank" rel="noopener noreferrer">
+            {s.pattern_name}: {s.section}
+          </a>{" "}
+          <span className="check-loc">{s.id}</span>
         </li>
       ))}
     </ul>
@@ -154,6 +173,13 @@ export function WorkspacePanel({ workspace }: { workspace: Workspace }) {
 
       <h3 className="section-title">Checks</h3>
       <Checks status={status} />
+
+      {status.component_path && (
+        <>
+          <h3 className="section-title">Follows (WAI-ARIA Authoring Practices)</h3>
+          <Sources sources={status.sources} />
+        </>
+      )}
 
       {workspace.exports.length > 0 && (
         <footer className="exports">

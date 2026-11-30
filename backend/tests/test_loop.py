@@ -215,3 +215,64 @@ def test_history_drops_declined_models_blocks_before_fallback():
     assert kept[-1].id == "y"
     no_fallback = [b(type="thinking"), b(type="text", text="hi")]
     assert history_content(no_fallback) is no_fallback
+
+
+class _RecordingPatterns:
+    """A pattern provider that records which thread each search ran on."""
+
+    def __init__(self):
+        self.threads: list[int] = []
+
+    def search(self, query):
+        import threading
+
+        from app.retrieval import load_apg
+
+        self.threads.append(threading.get_ident())
+        return [p for p in load_apg() if p.pattern == "switch"][:2]
+
+
+async def test_pattern_search_runs_off_the_event_loop_once(session):
+    import threading
+
+    patterns = _RecordingPatterns()
+    session.ctx.patterns = patterns
+    agent, _ = make_agent(
+        Step(
+            tool_use("s1", "search_patterns", {"query": "switch"}),
+            tool_use("s2", "search_patterns", {"query": "switch"}),
+        ),
+        Step(text("Found it.")),
+    )
+    await collect(agent.send(session, "a switch"))
+    # Prefetched once in a worker thread; both calls used that result.
+    assert len(patterns.threads) == 1
+    assert patterns.threads[0] != threading.get_ident()
+    results = session.messages[2]["content"]
+    assert [r.get("is_error") for r in results] == [None, None]
+    assert "switch/" in results[0]["content"]
+
+
+async def test_failed_prefetch_is_reported_by_the_tool_call(session):
+    class Broken:
+        def search(self, query):
+            raise RuntimeError("index unavailable")
+
+    session.ctx.patterns = Broken()
+    agent, _ = make_agent(
+        Step(tool_use("s1", "search_patterns", {"query": "switch"})),
+        Step(text("Search failed.")),
+    )
+    await collect(agent.send(session, "a switch"))
+    result = session.messages[2]["content"][0]
+    assert result["is_error"] is True
+    assert "index unavailable" in result["content"]
+
+
+async def test_prefetched_results_do_not_outlive_their_step(session):
+    agent, _ = make_agent(
+        Step(tool_use("s1", "search_patterns", {"query": "switch"})),
+        Step(text("Done.")),
+    )
+    await collect(agent.send(session, "a switch"))
+    assert session.ctx.prefetched == {}

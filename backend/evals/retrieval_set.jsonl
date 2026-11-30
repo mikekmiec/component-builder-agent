@@ -1,0 +1,40 @@
+{"query": "toggle switch", "patterns": ["switch"]}
+{"query": "on/off toggle", "patterns": ["switch", "button"]}
+{"query": "tabs", "patterns": ["tabs"]}
+{"query": "tab set with three panels", "patterns": ["tabs"]}
+{"query": "modal dialog", "patterns": ["dialog-modal"]}
+{"query": "confirmation popup that asks are you sure", "patterns": ["alertdialog", "dialog-modal"]}
+{"query": "accordion faq", "patterns": ["accordion"]}
+{"query": "show more / read more button", "patterns": ["disclosure"]}
+{"query": "dropdown select", "patterns": ["listbox", "combobox"]}
+{"query": "autocomplete search input with suggestions", "patterns": ["combobox"]}
+{"query": "star rating", "patterns": ["radio", "slider"]}
+{"query": "volume slider", "patterns": ["slider"]}
+{"query": "price range slider with two handles", "patterns": ["slider-multithumb"]}
+{"query": "number input with up and down arrows", "patterns": ["spinbutton"]}
+{"query": "tooltip on hover", "patterns": ["tooltip"]}
+{"query": "breadcrumb navigation", "patterns": ["breadcrumb"]}
+{"query": "carousel image slideshow", "patterns": ["carousel"]}
+{"query": "file explorer tree", "patterns": ["treeview"]}
+{"query": "data table with sortable columns", "patterns": ["table", "grid"]}
+{"query": "spreadsheet-like editable grid", "patterns": ["grid"]}
+{"query": "dropdown menu button", "patterns": ["menu-button"]}
+{"query": "application menu bar like File Edit View", "patterns": ["menubar"]}
+{"query": "formatting toolbar with bold and italic", "patterns": ["toolbar"]}
+{"query": "tri-state select all checkbox", "patterns": ["checkbox"]}
+{"query": "radio buttons", "patterns": ["radio"]}
+{"query": "toast notification message", "patterns": ["alert"]}
+{"query": "battery level gauge", "patterns": ["meter"]}
+{"query": "resizable split pane divider", "patterns": ["windowsplitter"]}
+{"query": "infinite scroll news feed", "patterns": ["feed"]}
+{"query": "page landmark regions", "patterns": ["landmarks"]}
+{"query": "expandable rows in a table", "patterns": ["treegrid"]}
+{"query": "link", "patterns": ["link"]}
+{"query": "which keys move between tabs", "patterns": ["tabs"], "section": "keyboard"}
+{"query": "aria-expanded on a show hide button", "patterns": ["disclosure", "accordion"], "section": "roles"}
+{"query": "trap focus inside a modal", "patterns": ["dialog-modal"], "section": "keyboard"}
+{"query": "roving tabindex in a toolbar", "patterns": ["toolbar"], "section": "keyboard"}
+{"query": "aria-valuenow aria-valuemin aria-valuemax", "patterns": ["slider", "spinbutton", "meter", "slider-multithumb", "windowsplitter"], "section": "roles"}
+{"query": "Home and End keys in a listbox", "patterns": ["listbox"], "section": "keyboard"}
+{"query": "aria-checked mixed state", "patterns": ["checkbox"], "section": "roles"}
+{"query": "type-ahead to jump to an item by its first letter", "patterns": ["listbox", "treeview", "menubar"], "section": "keyboard"}

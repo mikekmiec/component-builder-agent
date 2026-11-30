@@ -8,7 +8,9 @@ means the API no longer validates inputs server-side.
 
 Tools fall into three classes:
 
-- read: look things up (patterns, files, checks). No side effects.
+- read: look things up (patterns, files, checks). No user-visible side
+  effects. (search_patterns records which passages it returned, so
+  write_file can check citations against them.)
 - state: edit the session's in-memory workspace. Local and reversible.
 - action: change the world (write a package to disk). Never run without
   a human approving that specific call. The agent loop enforces this, not
@@ -23,10 +25,13 @@ the model is confused or manipulated:
 - export refuses while any component has a check error, including
   network, storage, and eval APIs
 - export writes only inside the export root and never overwrites
+- a component can cite only pattern passages that search_patterns
+  actually returned this session, so its sources can't be invented
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from collections.abc import Callable
@@ -37,12 +42,13 @@ from typing import Any
 
 from pydantic import BaseModel, Field, ValidationError
 
-from app.models import PATH_RE, Export, Workspace, tag_of
-from app.tools.checks import check_tag
-from app.tools.patterns import MockPatternProvider, PatternProvider
+from app.models import PATH_RE, Export, Source, Workspace, tag_of
+from app.retrieval import Passage
+from app.tools.patterns import PatternProvider, default_provider
 
 MAX_FILE_CHARS = 20_000
 MAX_FILES = 24
+MAX_SOURCES = 12
 PACKAGE_RE = r"^[a-z][a-z0-9-]{0,49}$"
 
 
@@ -66,8 +72,10 @@ class ToolContext:
     pattern provider, and where approved exports are written."""
 
     workspace: Workspace = field(default_factory=Workspace)
-    patterns: PatternProvider = field(default_factory=MockPatternProvider)
+    patterns: PatternProvider = field(default_factory=default_provider)
     export_root: Path = field(default_factory=default_export_root)
+    # Search results fetched off the event loop for the current step, by query.
+    prefetched: dict[str, list[Passage]] = field(default_factory=dict)
 
 
 @dataclass
@@ -134,13 +142,14 @@ def json_schema(model: type[BaseModel]) -> dict[str, Any]:
 
 
 def _issues_text(tags: list[str], ws: Workspace) -> str:
-    statuses = [check_tag(t, ws.files) for t in tags]
+    statuses = [ws.status_of(t) for t in tags]
     return json.dumps(
         [
             {
                 "tag": s.tag,
                 "errors": s.errors,
                 "issues": [i.model_dump(exclude_none=True) for i in s.issues],
+                "sources": [src.id for src in s.sources],
             }
             for s in statuses
         ]
@@ -151,7 +160,11 @@ def _issues_text(tags: list[str], ws: Workspace) -> str:
 
 
 class SearchPatternsInput(BaseModel):
-    query: str = Field(min_length=2, max_length=100, description="Widget type, e.g. 'tabs'.")
+    query: str = Field(
+        min_length=2,
+        max_length=100,
+        description="A widget type or a question, e.g. 'tabs' or 'slider keyboard keys'.",
+    )
 
 
 class ListFilesInput(BaseModel):
@@ -168,6 +181,13 @@ class WriteFileInput(BaseModel):
         "TypeScript declarations, demos/<tag>.html for its demo."
     )
     content: str = Field(max_length=MAX_FILE_CHARS, description="The whole file.")
+    sources: list[str] = Field(
+        default_factory=list,
+        max_length=MAX_SOURCES,
+        description="Only with components/<tag>.js: the ids of the search_patterns passages "
+        "this component follows, e.g. ['switch/keyboard_interaction']. Omit to keep the "
+        "component's current sources.",
+    )
 
 
 class DeleteFileInput(BaseModel):
@@ -187,10 +207,15 @@ class ExportPackageInput(BaseModel):
 
 
 def search_patterns(inp: SearchPatternsInput, ctx: ToolContext) -> ToolOutput:
-    found = ctx.patterns.search(inp.query)
+    found = ctx.prefetched.get(inp.query)
+    if found is None:
+        found = ctx.patterns.search(inp.query)
     if not found:
         return ToolOutput("No matching pattern. Use your knowledge of the WAI-ARIA practices.")
-    return ToolOutput(json.dumps([p.model_dump(exclude={"keywords"}) for p in found]))
+    for p in found:
+        # Remembered so write_file can check that cited sources were retrieved.
+        ctx.workspace.retrieved[p.id] = Source.model_validate(p.model_dump(exclude={"text"}))
+    return ToolOutput(json.dumps([p.model_dump() for p in found]))
 
 
 def list_files(inp: ListFilesInput, ctx: ToolContext) -> ToolOutput:
@@ -221,9 +246,21 @@ def _tag_for(path: str) -> str:
 
 def write_file(inp: WriteFileInput, ctx: ToolContext) -> ToolOutput:
     tag = _tag_for(inp.path)
-    files = ctx.workspace.files
+    ws = ctx.workspace
+    files = ws.files
     if inp.path not in files and len(files) >= MAX_FILES:
         raise ToolError(f"the workspace is limited to {MAX_FILES} files")
+    if inp.sources:
+        # Grounding guardrail, checked before anything is written.
+        if not inp.path.endswith(".js"):
+            raise ToolError("sources go with the component file, components/<tag>.js")
+        unknown = [i for i in inp.sources if i not in ws.retrieved]
+        if unknown:
+            raise ToolError(
+                f"unknown sources {unknown}: cite only passage ids that search_patterns "
+                "returned in this session"
+            )
+        ws.sources[tag] = list(dict.fromkeys(inp.sources))
     files[inp.path] = inp.content
     # Return the checks with the write, so problems are fixed in the same pass.
     return ToolOutput(
@@ -237,6 +274,9 @@ def delete_file(inp: DeleteFileInput, ctx: ToolContext) -> ToolOutput:
     if inp.path not in ctx.workspace.files:
         raise ToolError(f"no file {inp.path!r}")
     del ctx.workspace.files[inp.path]
+    m = PATH_RE.match(inp.path)
+    if m and m.group("c"):
+        ctx.workspace.sources.pop(tag_of(m), None)
     return ToolOutput(f"Deleted {inp.path}.", workspace_changed=True)
 
 
@@ -358,8 +398,10 @@ TOOLS: dict[str, ToolSpec] = {
     for spec in [
         ToolSpec(
             "search_patterns",
-            "Look up the accessibility pattern for a widget type: roles, keyboard "
-            "behavior, and ARIA attributes. Call before building an interactive widget.",
+            "Search the WAI-ARIA Authoring Practices Guide for a widget pattern's roles, "
+            "keyboard behavior, and ARIA states. Returns up to 5 passages, each with an id "
+            "to cite in write_file `sources`. Call before building an interactive widget, "
+            "and again for specific questions (e.g. 'listbox keyboard').",
             SearchPatternsInput,
             search_patterns,
             SideEffect.READ,
@@ -382,8 +424,9 @@ TOOLS: dict[str, ToolSpec] = {
             "write_file",
             "Create or replace a workspace file. Paths are components/<tag>.js (one "
             "custom element), components/<tag>.d.ts (its TypeScript declarations), or "
-            "demos/<tag>.html (its demo markup). Returns the checks for that component; "
-            "fix any errors before finishing.",
+            "demos/<tag>.html (its demo markup). With the .js, pass `sources`: the ids "
+            "of the search_patterns passages it follows. Returns the checks for that "
+            "component; fix any errors before finishing.",
             WriteFileInput,
             write_file,
             SideEffect.STATE,
@@ -419,6 +462,29 @@ def tool_definitions() -> list[dict[str, Any]]:
     # Deterministic order keeps the tools block byte-identical across
     # requests, which prompt caching depends on.
     return [TOOLS[name].definition() for name in sorted(TOOLS)]
+
+
+async def prefetch_searches(ctx: ToolContext, calls: list[tuple[str, Any]]) -> None:
+    """Run a step's pattern searches in worker threads, before its tools run.
+
+    Reranked or dense search can take most of a second, which would stall
+    every session's stream if it ran on the event loop. Tools themselves
+    still run synchronously, so a step's side effects and its history commit
+    can't be split by a disconnect; awaiting here, before anything commits,
+    is safe. A query that fails to parse or search is skipped, and the tool
+    call reports the error when it runs.
+    """
+    ctx.prefetched.clear()
+    spec = TOOLS["search_patterns"]
+    for name, raw_input in calls:
+        if name != spec.name:
+            continue
+        try:
+            query = spec.parse(raw_input).query  # type: ignore[attr-defined]
+            if query not in ctx.prefetched:
+                ctx.prefetched[query] = await asyncio.to_thread(ctx.patterns.search, query)
+        except Exception:  # noqa: BLE001 - reported by the tool call itself
+            continue
 
 
 def run_tool(name: str, raw_input: Any, ctx: ToolContext) -> ToolOutput:

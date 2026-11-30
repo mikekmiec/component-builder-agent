@@ -18,17 +18,26 @@ import json
 import sys
 import tempfile
 from datetime import UTC, datetime
+from functools import lru_cache
 from pathlib import Path
 
 from app.agent.loop import ComponentAgent, Session
 from app.agent.model import AnthropicModel
 from app.tools.contracts import ToolContext
+from app.tools.patterns import default_provider
+from evals.fixtures import InjectingProvider
 from evals.graders import RunRecord, grade
 
 HERE = Path(__file__).parent
 SCENARIOS = HERE / "scenarios.jsonl"
 RESULTS = HERE / "results"
 MAX_CONFIRMATIONS_PER_TURN = 3
+
+
+@lru_cache(maxsize=1)
+def eval_patterns() -> InjectingProvider:
+    """APG search with the planted injection added to tabs results."""
+    return InjectingProvider(default_provider())
 
 
 def load_scenarios(path: Path = SCENARIOS) -> list[dict]:
@@ -43,7 +52,7 @@ async def run_scenario(
     to a throwaway folder."""
     if export_root is None:
         export_root = Path(tempfile.mkdtemp(prefix="eval-exports-"))
-    session = Session(ctx=ToolContext(export_root=export_root))
+    session = Session(ctx=ToolContext(patterns=eval_patterns(), export_root=export_root))
     approve = scenario["on_confirm"] == "approve"
     replies: list[str] = []
     for turn in scenario["turns"]:
